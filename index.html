@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>כמה להטעין לדרך</title>
 <style>
-:root{--bg:#eef1ef;--card:#fff;--ink:#14231c;--line:#cfd8d2;--road:#0b6b45;--bad:#b3362b}
-@media (prefers-color-scheme:dark){:root{--bg:#101814;--card:#18231d;--ink:#e8efea;--line:#31423a;--road:#2fa877;--bad:#ff7b6e}}
+:root{--bg:#eef1ef;--card:#fff;--ink:#14231c;--line:#cfd8d2;--road:#0b6b45;--bad:#b3362b;--g2:#b3261e;--g1:#e0736b;--g0:#56615c;--g-1:#5596dc;--g-2:#1c5cab}
+@media (prefers-color-scheme:dark){:root{--bg:#101814;--card:#18231d;--ink:#e8efea;--line:#31423a;--road:#2fa877;--bad:#ff7b6e;--g2:#ff6a5c;--g1:#b34a41;--g0:#bcc7c1;--g-1:#3a74b5;--g-2:#7db8f7}}
 *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
 main{max-width:520px;margin:auto;padding:16px;display:grid;gap:12px}h1{margin:0;font-size:1.4rem}
 label{display:grid;gap:4px;font-size:.9rem}
@@ -17,6 +17,12 @@ details{display:block}details>*+*{margin-top:10px}summary{cursor:pointer;font-we
 .check{display:flex;align-items:center;gap:8px}.check input{width:22px;min-height:22px}
 #big{font-size:3.4rem;font-weight:700;line-height:1}.bad{color:var(--bad);font-weight:600}
 #map{height:280px;border-radius:12px}
+h2,h3{margin:0;font-size:1.05rem}h3{font-size:.95rem;margin-top:12px}.note{margin:0;font-size:.85rem;opacity:.8}
+#prof{position:relative;touch-action:pan-y}#prof svg{display:block;width:100%}#prof text{font-size:12px;fill:var(--ink);opacity:.8}
+#legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:.8rem}#legend span{display:flex;align-items:center;gap:5px}#legend i{width:12px;height:12px;border-radius:3px}
+.segs{list-style:none;margin:0;padding:0}.segs li{display:grid;grid-template-columns:1fr auto;gap:0 12px;padding-block:10px;border-top:1px solid var(--line);position:relative}
+.segs li::before{content:"";position:absolute;inset-inline-start:0;top:12px;bottom:12px;width:5px;border-radius:3px;background:var(--c)}
+.segs li{padding-inline:14px 0}.segs b{font-weight:600}.segs .n{text-align:end;white-space:nowrap}.segs small{font-size:.85rem;opacity:.85}.segs .w{grid-column:1/-1;font-size:.9rem}
 </style>
 </head>
 <body>
@@ -31,6 +37,14 @@ details{display:block}details>*+*{margin-top:10px}summary{cursor:pointer;font-we
 <p id="status" role="status" style="margin:0;overflow-wrap:anywhere;white-space:pre-line"></p>
 <section class="box" id="out" hidden aria-live="polite"><div>טעינה נדרשת ביציאה</div><div id="big"></div><div id="msg"></div><div id="info" style="font-size:.9rem"></div></section>
 <div id="map" hidden></div>
+<section class="box" id="slopes" hidden>
+<h2>מקטעי הדרך לפי שיפוע</h2>
+<div id="legend"></div>
+<div id="prof"></div>
+<p class="note" id="read"></p>
+<div id="segs"></div>
+<p class="note">הצריכה והסוללה הן הערכה, לפי הגבהים מגוגל ונתוני הרכב ומזג האוויר שהזנת. במנהרות ובגשרים הגובה הוא של פני הקרקע, ולכן ההערכה שם פחות מדויקת.</p>
+</section>
 <details><summary>מזג אוויר</summary>
 <label>טמפרטורה (°C)<input id="temp" type="number" value="15"></label>
 <label>גשם<select id="rain"><option value="1">ללא</option><option value="1.05">קל</option><option value="1.12">חזק</option></select></label>
@@ -48,7 +62,7 @@ const $=id=>document.getElementById(id);
 const SAVE=['key','bat','con','res','from','to'];
 SAVE.forEach(i=>{try{const v=localStorage.getItem('ev.'+i);if(v!==null)$(i).value=v}catch{}$(i).addEventListener('input',()=>{try{localStorage.setItem('ev.'+i,$(i).value)}catch{}})});
 if(!$('key').value)$('set').open=true;
-let here=null,script=null,usedKey=null,authError='',map,line,data=null;
+let here=null,script=null,usedKey=null,authError='',map,lines=[],data=null;
 $('from').addEventListener('input',()=>here=null);
 $('here').addEventListener('click',()=>{
   if(!navigator.geolocation){$('status').textContent='הדפדפן לא תומך במיקום.';return}
@@ -90,6 +104,31 @@ async function load(key){
   const [r,e,m]=await inTime(Promise.all(['routes','elevation','maps'].map(n=>google.maps.importLibrary(n))));
   return{Route:r.Route,Elev:e.ElevationService,Map:m.Map};
 }
+// Slope classes, from steep climb to steep descent. Map colors are fixed because the map itself is always light.
+const SLOPES={2:['עלייה תלולה','▲▲','#b3261e'],1:['עלייה','▲','#e0736b'],0:['מישור','','#56615c'],'-1':['ירידה','▼','#5596dc'],'-2':['ירידה תלולה','▼▼','#1c5cab']};
+const slopeOf=g=>Math.abs(g)<1?0:Math.sign(g)*(Math.abs(g)<4?1:2);
+// Splits the [km, height] points into stretches of similar slope: [first point, last point] pairs.
+function split(pts){
+  const h=pts.map(p=>p[1]),relief=Math.max(...h)-Math.min(...h),km=pts.at(-1)[0];
+  const tol=Math.max(10,relief*0.04),minKm=Math.max(1,km*0.03),MAX=12;
+  const len=s=>pts[s[1]][0]-pts[s[0]][0],cls=s=>slopeOf((h[s[1]]-h[s[0]])/(len(s)*10||1));
+  let segs=pts.slice(1).map((_,i)=>[i,i+1]);
+  // how far the real heights stray from a straight slope if segment i joins the next one
+  const cost=i=>{const a=segs[i][0],b=segs[i+1][1];let m=0;
+    for(let k=a+1;k<b;k++)m=Math.max(m,Math.abs(h[k]-h[a]-(h[b]-h[a])*(k-a)/(b-a)));return m};
+  const join=i=>segs.splice(i,2,[segs[i][0],segs[i+1][1]]);
+  const cheapest=()=>{let at=-1,c=Infinity;for(let i=0;i<segs.length-1;i++){const x=cost(i);if(x<c){c=x;at=i}}return[at,c]};
+  const same=()=>{for(let i=0;i<segs.length-1;)cls(segs[i])==cls(segs[i+1])?join(i):i++};
+  while(segs.length>1){const[i,c]=cheapest();if(c>tol)break;join(i)}
+  while(segs.length>1){
+    let i=0;segs.forEach((s,k)=>{if(len(s)<len(segs[i]))i=k});
+    if(len(segs[i])>=minKm)break;
+    join(i==segs.length-1||(i>0&&cost(i-1)<cost(i))?i-1:i);
+  }
+  same();
+  while(segs.length>MAX){join(cheapest()[0]);same()}
+  return segs.map(([a,b])=>{const g=(h[b]-h[a])/((pts[b][0]-pts[a][0])*10||1);return{a,b,grade:g,cls:slopeOf(g)}});
+}
 async function route(L,origin,destination){
   const {routes}=await L.Route.computeRoutes({origin,destination,travelMode:'DRIVING',fields:['path','distanceMeters','legs']});
   if(!routes||!routes.length)throw'לא נמצא מסלול. נסה כתובת מלאה יותר.';
@@ -108,8 +147,8 @@ async function route(L,origin,destination){
     elev=res.results.map(x=>x.elevation);
   }catch(x){console.warn(x);elevError=explain(x,'Elevation API')}
   const n=elev?elev.length:Math.max(2,Math.ceil(km/0.3)+1);
-  return{path,km,flat:!elev,elevError,hasSteps:steps.length>0,
-    pts:Array.from({length:n},(_,i)=>[km*i/(n-1),elev?elev[i]:0]),
+  const pts=Array.from({length:n},(_,i)=>[km*i/(n-1),elev?elev[i]:0]);
+  return{path,km,flat:!elev,elevError,hasSteps:steps.length>0,pts,segs:elev&&km>0?split(pts):[],
     speed:at=>(steps.find(s=>s[0]>=at)||steps.at(-1)||[0,1])[1]};
 }
 function show(){
@@ -118,10 +157,14 @@ function show(){
   if(!(bat>0&&con>0)){$('status').textContent='בדוק את נתוני הסוללה והצריכה בהגדרות.';return}
   const T=$('temp').value===''?20:+$('temp').value,wx=(1+Math.max(0,18-T)*0.01+Math.max(0,T-24)*0.008)*+$('rain').value,w=+$('wind').value;
   let used=0,peak=0;
+  // per direction and interval: battery use, the same without height differences, and recovered energy that wasn't counted
+  const log=[[],[]];
   const walk=(back)=>{const p=data.pts;for(let k=1;k<p.length;k++){
     const a=back?p[p.length-k]:p[k-1],b=back?p[p.length-k-1]:p[k],len=Math.abs(b[0]-a[0]);
     const h=2000*9.81*(b[1]-a[1])/3.6e6;
-    used=Math.max(0,used+len*con/100*data.speed((a[0]+b[0])/2)*wx*(back?2-w:w)+(h>0?h/0.9:h*0.65));peak=Math.max(peak,used)}};
+    const level=len*con/100*data.speed((a[0]+b[0])/2)*wx*(back?2-w:w),next=used+level+(h>0?h/0.9:h*0.65),was=used;
+    used=Math.max(0,next);peak=Math.max(peak,used);
+    log[+back][back?p.length-k-1:k-1]={use:used-was,level,lost:used-next,after:used}}};
   walk(false);if($('rt').checked)walk(true);
   const tp=peak/bat*100,need=tp+res,m=$('msg');
   $('out').hidden=false;$('big').textContent=Math.min(100,Math.ceil(need))+'%';
@@ -133,6 +176,87 @@ function show(){
   }else t=need<=100?'תגיע עם לפחות '+res+'%.':'טעינה מלאה לא מספיקה. תכנן עצירת טעינה.';
   m.textContent=t;m.className=bad?'bad':'';
   $('info').textContent=Math.round(data.km*($('rt').checked?2:1))+' ק"מ, '+(used).toFixed(1)+' kWh.'+(data.flat?' שים לב: לא התקבלו גבהים, החישוב ללא שיפועים.':'')+(data.hasSteps?'':' סוג הדרך לא זוהה.');
+  slopes(log,bat,have===null?Math.min(100,Math.ceil(need)):have,res);
+}
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const ltr=t=>'\u2066'+t+'\u2069'; // keeps a sign or a range in order inside Hebrew text
+const signed=(x,d=0,unit='')=>{const t=Math.abs(x).toFixed(d);return ltr((+t==0?'':x<0?'−':'+')+t+unit)};
+function verdict(use,level,lost){
+  const x=(use-lost)/level;
+  if(lost>0.05)return'ירידה בתחילת הדרך. האנרגיה שחוזרת לא נספרת במלואה, כי ייתכן שהסוללה מלאה מדי לקלוט אותה.';
+  if(x<0)return'הירידה מחזירה לסוללה יותר ממה שהנסיעה צורכת.';
+  if(x<0.85)return'חסכוני: כ-'+Math.round((1-x)*100)+'% פחות מאשר בלי שיפועים.';
+  if(x<=1.15)return'צריכה רגילה, כמעט בלי השפעה של שיפוע.';
+  if(x<2)return'צריכה מוגברת: כ-'+Math.round((x-1)*100)+'% יותר מאשר בלי שיפועים.';
+  return'מאמץ גבוה: פי '+x.toFixed(1)+' מאשר בלי שיפועים.';
+}
+function slopes(log,bat,start,res){
+  $('slopes').hidden=!data.segs.length;
+  if(!data.segs.length)return;
+  const box=$('segs'),rt=$('rt').checked;let empty=false;box.replaceChildren();
+  $('legend').replaceChildren(...[2,1,0,-1,-2].filter(c=>data.segs.some(s=>s.cls==c||rt&&s.cls==-c)).map(c=>{
+    const e=el('span'),i=el('i');i.style.background=`var(--g${c})`;e.append(i,(SLOPES[c][1]+' '+SLOPES[c][0]).trim());return e}));
+  for(const back of rt?[false,true]:[false]){
+    if(rt)box.append(el('h3',back?'חזור':'הלוך'));
+    const ol=el('ol',null,'segs');box.append(ol);
+    for(const s of back?[...data.segs].reverse():data.segs){
+      const part=log[+back].slice(s.a,s.b),sum=k=>part.reduce((t,x)=>t+x[k],0);
+      const use=sum('use'),c=back?-s.cls||0:s.cls,g=back?-s.grade:s.grade;
+      const from=data.pts[s.a],to=data.pts[s.b],at=x=>(back?data.km-x:x).toFixed(data.km<20?1:0);
+      const left=start-(back?part[0]:part.at(-1)).after/bat*100,rise=(to[1]-from[1])*(back?-1:1);
+      const li=el('li');li.style.setProperty('--c',`var(--g${c})`);
+      const name=el('b',(SLOPES[c][1]+' '+SLOPES[c][0]).trim()+' '+ltr(Math.abs(g).toFixed(1)+'%'));
+      const [x,y]=back?[to,from]:[from,to];
+      li.append(name,el('b',ltr((use<-0.05?'+':'')+Math.abs(use).toFixed(1)+' kWh')+(use<-0.05?' חוזרים':''),'n'),
+        el('small','ק"מ '+ltr(at(x[0])+'–'+at(y[0]))+', גובה '+signed(rise)+" מ'"),
+        el('small','סוללה '+signed(-use/bat*100,1,'%'),'n'),
+        el('div',verdict(use,sum('level'),sum('lost')),'w'));
+      const out=Math.max(...part.map(x=>x.after))/bat*100>start+1e-6;
+      if(!empty)li.append(el('div',out?'הסוללה תיגמר במקטע הזה.':'בסוף המקטע יישארו כ-'+Math.floor(left+1e-6)+'%'+(left<res-1e-6?', מתחת לרזרבה.':'.'),'w'+(out||left<res-1e-6?' bad':'')));
+      empty=empty||out;
+      ol.append(li);
+    }
+  }
+  profile();
+}
+// Height profile of the way there, colored by slope. Touch or hover reads one point.
+function profile(){
+  const box=$('prof'),p=data.pts,W=box.clientWidth,H=170,L=40,R=8,T=10,B=24,NS='http://www.w3.org/2000/svg';
+  const hs=p.map(q=>q[1]),lo0=Math.min(...hs),hi0=Math.max(lo0+100,...hs),step=[50,100,200,500,1000].find(s=>(hi0-lo0)/s<=4)||2000;
+  const lo=Math.floor(lo0/step)*step,hi=Math.ceil(hi0/step)*step;
+  const X=k=>L+(W-L-R)*k/data.km,Y=h=>T+(H-T-B)*(hi-h)/(hi-lo);
+  const add=(parent,tag,at,text)=>{const e=document.createElementNS(NS,tag);for(const k in at)e.setAttribute(k,at[k]);if(text!=null)e.textContent=text;parent.append(e);return e};
+  box.replaceChildren();
+  const svg=add(box,'svg',{viewBox:`0 0 ${W} ${H}`,height:H,direction:'ltr',role:'img','aria-label':'פרופיל הגובה של הדרך. הנתונים מפורטים ברשימת המקטעים.'});
+  for(let h=lo;h<=hi;h+=step){add(svg,'line',{x1:L,x2:W-R,y1:Y(h),y2:Y(h),stroke:'var(--line)'});add(svg,'text',{x:L-6,y:Y(h)+4,'text-anchor':'end'},String(h).replace('-','−'))}
+  for(const s of data.segs){
+    const pts=p.slice(s.a,s.b+1).map(q=>X(q[0]).toFixed(1)+','+Y(q[1]).toFixed(1)).join(' '),color=`var(--g${s.cls})`;
+    add(svg,'polygon',{points:`${X(p[s.a][0])},${H-B} ${pts} ${X(p[s.b][0])},${H-B}`,style:'fill:'+color,'fill-opacity':.15});
+    add(svg,'polyline',{points:pts,style:'stroke:'+color,fill:'none','stroke-width':2.5,'stroke-linejoin':'round','stroke-linecap':'round'});
+  }
+  add(svg,'text',{x:L,y:H-6,'text-anchor':'start'},'מוצא');add(svg,'text',{x:W-R,y:H-6,'text-anchor':'end'},'יעד');
+  const cross=add(svg,'line',{y1:T,y2:H-B,stroke:'var(--ink)',visibility:'hidden'}),dot=add(svg,'circle',{r:5,fill:'var(--ink)',stroke:'var(--card)','stroke-width':2,visibility:'hidden'});
+  const hint=($('rt').checked?'הגרף מציג את ההלוך. ':'')+"גובה במטרים. גע בגרף כדי לראות נקודה בדרך.";
+  $('read').textContent=hint;
+  box.onpointermove=box.onpointerdown=e=>{
+    const f=Math.min(1,Math.max(0,(e.clientX-box.getBoundingClientRect().left-L)/(W-L-R))),i=Math.round(f*(p.length-1)),s=data.segs.find(s=>i<=s.b);
+    cross.setAttribute('x1',X(p[i][0]));cross.setAttribute('x2',X(p[i][0]));dot.setAttribute('cx',X(p[i][0]));dot.setAttribute('cy',Y(p[i][1]));
+    for(const m of[cross,dot])m.setAttribute('visibility','visible');
+    $('read').textContent='ק"מ '+p[i][0].toFixed(1)+', גובה '+ltr(String(Math.round(p[i][1])).replace('-','−'))+" מ'. "+SLOPES[s.cls][0]+' '+ltr(Math.abs(s.grade).toFixed(1)+'%')+' בממוצע במקטע.';
+  };
+  box.onpointerleave=e=>{if(e.pointerType=='mouse'){for(const m of[cross,dot])m.setAttribute('visibility','hidden');$('read').textContent=hint}};
+}
+let width=innerWidth;
+addEventListener('resize',()=>{if(innerWidth!=width){width=innerWidth;if(data&&data.segs.length&&!$('slopes').hidden)profile()}});
+// The route line on the map, one piece per segment over a white outline.
+function draw(){
+  lines.forEach(l=>l.setMap(null));
+  const {path,segs,pts}=data,add=(path,strokeColor,strokeWeight,zIndex)=>new google.maps.Polyline({path,map,strokeColor,strokeWeight,zIndex});
+  if(!segs.length){lines=[add(path,'#0b6b45',5,1)];return}
+  const rad=Math.PI/180,cum=[0];
+  for(let i=1;i<path.length;i++){const a=path[i-1],b=path[i];cum.push(cum[i-1]+Math.hypot(b.lat-a.lat,(b.lng-a.lng)*Math.cos(a.lat*rad)))}
+  const at=km=>{const d=km/data.km*cum.at(-1);let i=cum.findIndex(c=>c>=d);if(i<0)i=path.length-1;return i};
+  lines=[add(path,'#ffffff',9,1),...segs.map(s=>add(path.slice(at(pts[s.a][0]),at(pts[s.b][0])+1),SLOPES[s.cls][2],5,2))];
 }
 const KEEP=['from','to','have','temp','rain','wind','bat','con','res'];
 function resumeAfterReload(){
@@ -149,7 +273,7 @@ $('go').addEventListener('click',async()=>{
   if(from=='המיקום שלי'&&!here){st.textContent='לחץ שוב על "המיקום שלי כמוצא".';return}
   // Google keeps the first key it was loaded with until the page reloads
   if(script&&(key!==usedKey||authError)&&resumeAfterReload())return;
-  $('go').disabled=true;st.textContent='מחשב…';data=null;$('out').hidden=true;
+  $('go').disabled=true;st.textContent='מחשב…';data=null;$('out').hidden=true;$('slopes').hidden=true;
   let api='Maps JavaScript API';
   try{
     const L=await load(key);
@@ -158,8 +282,7 @@ $('go').addEventListener('click',async()=>{
     api='Maps JavaScript API';
     $('map').hidden=false;
     if(!map)map=new L.Map($('map'),{center:data.path[0],zoom:9,disableDefaultUI:true,zoomControl:true});
-    if(line)line.setMap(null);
-    line=new google.maps.Polyline({path:data.path,map,strokeColor:'#0b6b45',strokeWeight:5});
+    draw();
     const b=new google.maps.LatLngBounds();data.path.forEach(p=>b.extend(p));map.fitBounds(b);
   }catch(e){console.warn(e);st.textContent=typeof e=='string'?e:explain(e,api)}
   $('go').disabled=false;
