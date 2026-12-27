@@ -194,14 +194,14 @@ function speeds(cells,path,km,n,steps){
   }
   return out;
 }
-// Every route Google offers, its default first. With a point to pass through, Google returns only one.
+// Google's default route and its first alternative, if there is one. With a point to pass through, Google returns only one.
 async function findRoutes(L,origin,destination,via){
   const cells=loadLimits(),ask={origin,destination,travelMode:'DRIVING',fields:['path','distanceMeters','durationMillis','description','routeLabels','legs']};
   if(via)ask.intermediates=[{location:via,via:true}];else ask.computeAlternativeRoutes=true;
   const {routes:found}=await L.Route.computeRoutes(ask);
   if(!found||!found.length)throw'לא נמצא מסלול. נסה כתובת מלאה יותר.';
   const main=r=>(r.routeLabels||[]).includes('DEFAULT_ROUTE');
-  return Promise.all([...found].sort((a,b)=>main(b)-main(a)).map(r=>measure(L,r,cells)));
+  return Promise.all([...found].sort((a,b)=>main(b)-main(a)).slice(0,2).map(r=>measure(L,r,cells)));
 }
 async function measure(L,r,ready){
   const path=r.path.map(p=>({lat:typeof p.lat=='function'?p.lat():p.lat,lng:typeof p.lng=='function'?p.lng():p.lng}));
@@ -273,7 +273,7 @@ function compare(sims,bat,res){
     input.type='radio';input.name='route';input.checked=d==data;input.onchange=()=>choose(d);
     use.append(el('small','סוללה'));
     mid.append(el('b',d.name||'מסלול '+(i+1)),el('div',duration(min[i])+', '+Math.round(d.km*x)+' ק"מ, '+ltr(kwh[i].toFixed(1)+'\u00a0kWh')));
-    const tags=[best(min,i)&&'הכי מהיר',even&&best(kwh,i)&&'הכי חסכוני בסוללה'].filter(Boolean).join(', ');
+    const tags=[best(min,i)&&'מהיר יותר',even&&best(kwh,i)&&'חסכוני יותר בסוללה'].filter(Boolean).join(', ');
     if(tags)mid.append(el('div',tags,'tag'));
     if(sims[i].peak/bat*100+res>100)mid.append(el('div','דורש עצירת טעינה.','bad'));
     if(d.flat&&!even)mid.append(el('div','לא התקבלו גבהים, החישוב ללא שיפועים.'));
