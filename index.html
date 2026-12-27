@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>כמה להטעין לדרך</title>
+<style>
+:root{--bg:#eef1ef;--card:#fff;--ink:#14231c;--line:#cfd8d2;--road:#0b6b45;--bad:#b3362b}
+@media (prefers-color-scheme:dark){:root{--bg:#101814;--card:#18231d;--ink:#e8efea;--line:#31423a;--road:#2fa877;--bad:#ff7b6e}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px;display:grid;gap:12px}h1{margin:0;font-size:1.4rem}
+label{display:grid;gap:4px;font-size:.9rem}
+input,select,button{font:inherit;width:100%;min-height:46px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+.go{background:var(--road);color:#fff;border:0;font-weight:700}
+.box,details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:10px}
+details{display:block}details>*+*{margin-top:10px}summary{cursor:pointer;font-weight:600}
+.check{display:flex;align-items:center;gap:8px}.check input{width:22px;min-height:22px}
+#big{font-size:3.4rem;font-weight:700;line-height:1}.bad{color:var(--bad);font-weight:600}
+#map{height:280px;border-radius:12px}
+</style>
+</head>
+<body>
+<main>
+<h1>כמה להטעין לדרך</h1>
+<label>מוצא<input id="from" placeholder="כתובת או עיר"></label>
+<button type="button" id="here">המיקום שלי כמוצא</button>
+<label>יעד<input id="to" placeholder="כתובת או עיר"></label>
+<label>כמה סוללה יש עכשיו (%)<input id="have" type="number" min="0" max="100" inputmode="numeric"></label>
+<label class="check"><input type="checkbox" id="rt">הלוך ושוב, בלי טעינה ביעד</label>
+<button type="button" class="go" id="go">חישוב</button>
+<p id="status" role="status" style="margin:0"></p>
+<section class="box" id="out" hidden aria-live="polite"><div>טעינה נדרשת ביציאה</div><div id="big"></div><div id="msg"></div><div id="info" style="font-size:.9rem"></div></section>
+<div id="map" hidden></div>
+<details><summary>מזג אוויר</summary>
+<label>טמפרטורה (°C)<input id="temp" type="number" value="15"></label>
+<label>גשם<select id="rain"><option value="1">ללא</option><option value="1.05">קל</option><option value="1.12">חזק</option></select></label>
+<label>רוח<select id="wind"><option value="1">חלשה או אין</option><option value="1.1">חזקה מולך</option><option value="0.94">חזקה מאחוריך</option></select></label>
+</details>
+<details id="set"><summary>הגדרות</summary>
+<label>מפתח Google Maps<input id="key" type="password" autocomplete="off"></label>
+<label>סוללה שמישה (kWh)<input id="bat" type="number" step="0.1" value="68.39"></label>
+<label>צריכה ממוצעת (kWh ל-100 ק"מ)<input id="con" type="number" step="0.1" value="18.2"></label>
+<label>רזרבה בהגעה (%)<input id="res" type="number" min="0" max="50" value="15"></label>
+</details>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const SAVE=['key','bat','con','res','from','to'];
+SAVE.forEach(i=>{try{const v=localStorage.getItem('ev.'+i);if(v!==null)$(i).value=v}catch{}$(i).addEventListener('input',()=>{try{localStorage.setItem('ev.'+i,$(i).value)}catch{}})});
+if(!$('key').value)$('set').open=true;
+let here=null,libs=null,map,line,data=null;
+$('from').addEventListener('input',()=>here=null);
+$('here').addEventListener('click',()=>{
+  if(!navigator.geolocation){$('status').textContent='הדפדפן לא תומך במיקום.';return}
+  navigator.geolocation.getCurrentPosition(p=>{here={lat:p.coords.latitude,lng:p.coords.longitude};$('from').value='המיקום שלי';$('status').textContent=''},()=>$('status').textContent='לא התקבל מיקום. אשר גישה למיקום או הקלד כתובת.',{enableHighAccuracy:true,timeout:15000});
+});
+window.gm_authFailure=()=>$('status').textContent='גוגל דחתה את המפתח. בדוק הגבלות, חיוב ו-APIs מופעלים.';
+function load(key){
+  return libs||(libs=new Promise((ok,no)=>{
+    window.__gm=async()=>{try{const g=google.maps,[r,e,m]=await Promise.all(['routes','elevation','maps'].map(n=>g.importLibrary(n)));ok({Route:r.Route,Elev:e.ElevationService,Map:m.Map})}catch(x){no(x)}};
+    const s=document.createElement('script');
+    s.src='https://maps.googleapis.com/maps/api/js?'+new URLSearchParams({key,loading:'async',callback:'__gm',language:'he',region:'IL',v:'weekly'});
+    s.onerror=()=>{libs=null;s.remove();no(new Error('load'))};
+    document.head.append(s);
+  }));
+}
+async function route(L,origin,destination){
+  const {routes}=await L.Route.computeRoutes({origin,destination,travelMode:'DRIVING',fields:['path','distanceMeters','legs']});
+  if(!routes||!routes.length)throw'לא נמצא מסלול. נסה כתובת מלאה יותר.';
+  const r=routes[0],path=r.path.map(p=>({lat:typeof p.lat=='function'?p.lat():p.lat,lng:typeof p.lng=='function'?p.lng():p.lng}));
+  const km=r.distanceMeters/1000;
+  // road type per step, from the expected speed without traffic
+  const steps=[];let d=0;
+  for(const leg of r.legs||[])for(const s of leg.steps||[]){
+    const m=s.distanceMeters||0,sec=(s.staticDurationMillis||0)/1000;d+=m/1000;
+    const v=sec?m/sec*3.6:65;steps.push([d,v<50?0.9:v>80?1.17:1]);
+  }
+  let elev=null;
+  try{
+    const every=Math.max(1,Math.ceil(path.length/300)),thin=path.filter((_,i)=>i%every==0||i==path.length-1);
+    const res=await new L.Elev().getElevationAlongPath({path:thin,samples:Math.min(512,Math.max(2,Math.ceil(km/0.3)+1))});
+    elev=res.results.map(x=>x.elevation);
+  }catch(x){console.warn(x)}
+  const n=elev?elev.length:Math.max(2,Math.ceil(km/0.3)+1);
+  return{path,km,flat:!elev,hasSteps:steps.length>0,
+    pts:Array.from({length:n},(_,i)=>[km*i/(n-1),elev?elev[i]:0]),
+    speed:at=>(steps.find(s=>s[0]>=at)||steps.at(-1)||[0,1])[1]};
+}
+function show(){
+  if(!data)return;
+  const bat=+$('bat').value,con=+$('con').value,res=+$('res').value;
+  if(!(bat>0&&con>0)){$('status').textContent='בדוק את נתוני הסוללה והצריכה בהגדרות.';return}
+  const T=$('temp').value===''?20:+$('temp').value,wx=(1+Math.max(0,18-T)*0.01+Math.max(0,T-24)*0.008)*+$('rain').value,w=+$('wind').value;
+  let used=0,peak=0;
+  const walk=(back)=>{const p=data.pts;for(let k=1;k<p.length;k++){
+    const a=back?p[p.length-k]:p[k-1],b=back?p[p.length-k-1]:p[k],len=Math.abs(b[0]-a[0]);
+    const h=2000*9.81*(b[1]-a[1])/3.6e6;
+    used=Math.max(0,used+len*con/100*data.speed((a[0]+b[0])/2)*wx*(back?2-w:w)+(h>0?h/0.9:h*0.65));peak=Math.max(peak,used)}};
+  walk(false);if($('rt').checked)walk(true);
+  const tp=peak/bat*100,need=tp+res,m=$('msg');
+  $('out').hidden=false;$('big').textContent=Math.min(100,Math.ceil(need))+'%';
+  const have=$('have').value===''?null:Math.min(100,Math.max(0,+$('have').value));
+  let t='',bad=need>100;
+  if(have!==null){
+    if(have>=need){t='מספיק. בהגעה יישארו כ-'+Math.floor(have-used/bat*100)+'%.';bad=false}
+    else{bad=true;t=need<=100?'טען עוד '+Math.ceil(need-have)+'% לפני היציאה.':'גם טעינה מלאה לא מספיקה. תכנן עצירת טעינה.'}
+  }else t=need<=100?'תגיע עם לפחות '+res+'%.':'טעינה מלאה לא מספיקה. תכנן עצירת טעינה.';
+  m.textContent=t;m.className=bad?'bad':'';
+  $('info').textContent=Math.round(data.km*($('rt').checked?2:1))+' ק"מ, '+(used).toFixed(1)+' kWh.'+(data.flat?' שים לב: לא התקבלו גבהים, החישוב ללא שיפועים.':'')+(data.hasSteps?'':' סוג הדרך לא זוהה.');
+}
+$('go').addEventListener('click',async()=>{
+  const key=$('key').value.trim(),from=$('from').value.trim(),to=$('to').value.trim(),st=$('status');
+  if(!key){$('set').open=true;st.textContent='הכנס מפתח Google Maps בהגדרות.';return}
+  if(!from||!to){st.textContent='מלא מוצא ויעד.';return}
+  if(from=='המיקום שלי'&&!here){st.textContent='לחץ שוב על "המיקום שלי כמוצא".';return}
+  $('go').disabled=true;st.textContent='מחשב…';data=null;$('out').hidden=true;
+  try{
+    const L=await load(key);
+    data=await route(L,here||from,to);st.textContent='';show();
+    $('map').hidden=false;
+    if(!map)map=new L.Map($('map'),{center:data.path[0],zoom:9,disableDefaultUI:true,zoomControl:true});
+    if(line)line.setMap(null);
+    line=new google.maps.Polyline({path:data.path,map,strokeColor:'#0b6b45',strokeWeight:5});
+    const b=new google.maps.LatLngBounds();data.path.forEach(p=>b.extend(p));map.fitBounds(b);
+  }catch(e){console.warn(e);st.textContent=typeof e=='string'?e:'החיבור לגוגל נכשל. בדוק מפתח, APIs מופעלים ואינטרנט.'}
+  $('go').disabled=false;
+});
+['have','rt','temp','rain','wind','bat','con','res'].forEach(i=>$(i).addEventListener('input',show));
+</script>
+</body>
+</html>
