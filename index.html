@@ -20,6 +20,10 @@ details{display:block}details>*+*{margin-top:10px}summary{cursor:pointer;font-we
 h2,h3{margin:0;font-size:1.05rem}h3{font-size:.95rem;margin-top:12px}.note{margin:0;font-size:.85rem;opacity:.8}
 #prof{position:relative;touch-action:pan-y}#prof svg{display:block;width:100%}#prof text{font-size:12px;fill:var(--ink);opacity:.8}
 #legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:.8rem}#legend span{display:flex;align-items:center;gap:5px}#legend i{width:12px;height:12px;border-radius:3px}
+#routes{border:1px solid var(--line);margin:0;min-width:0}#routes legend{float:inline-start;padding:0;font-size:1.05rem;font-weight:600}
+.pick{display:grid;grid-template-columns:22px 1fr auto;align-items:center;gap:0 10px;padding:10px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.pick:has(:checked){border-color:var(--road);box-shadow:inset 0 0 0 1px var(--road)}.pick input{min-height:22px;margin:0;accent-color:var(--road)}
+.pick b{overflow-wrap:anywhere}.pick .n{font-size:1.3rem;font-weight:700;text-align:end;line-height:1.2}.pick .n small{display:block;font-size:.8rem;font-weight:400}.pick .tag{color:var(--road);font-weight:600}
 .segs{list-style:none;margin:0;padding:0}.segs li{display:grid;grid-template-columns:1fr auto;gap:0 12px;padding-block:10px;border-top:1px solid var(--line);position:relative}
 .segs li::before{content:"";position:absolute;inset-inline-start:0;top:12px;bottom:12px;width:5px;border-radius:3px;background:var(--c)}
 .segs li{padding-inline:14px 0}.segs b{font-weight:600}.segs .n{text-align:end;white-space:nowrap}.segs small{font-size:.85rem;opacity:.85}.segs .w{grid-column:1/-1;font-size:.9rem}
@@ -31,12 +35,14 @@ h2,h3{margin:0;font-size:1.05rem}h3{font-size:.95rem;margin-top:12px}.note{margi
 <label>מוצא<input id="from" placeholder="כתובת או עיר"></label>
 <button type="button" id="here">המיקום שלי כמוצא</button>
 <label>יעד<input id="to" placeholder="כתובת או עיר"></label>
+<label>לעבור דרך (לא חובה)<input id="via" placeholder="עיר, צומת או כתובת"></label>
 <label>כמה סוללה יש עכשיו (%)<input id="have" type="number" min="0" max="100" inputmode="numeric"></label>
 <label class="check"><input type="checkbox" id="rt">הלוך ושוב, בלי טעינה ביעד</label>
 <label>המהירות שלי בכביש מהיר<select id="pace"><option value="-10">10 קמ"ש מתחת למותר</option><option value="0" selected>לפי המותר</option><option value="10">10 קמ"ש מעל המותר</option><option value="20">20 קמ"ש מעל המותר</option></select></label>
 <button type="button" class="go" id="go">חישוב</button>
 <p id="status" role="status" style="margin:0;overflow-wrap:anywhere;white-space:pre-line"></p>
 <section class="box" id="out" hidden aria-live="polite"><div>טעינה נדרשת ביציאה</div><div id="big"></div><div id="msg"></div><div id="info" style="font-size:.9rem"></div><p class="note" id="speedinfo"></p></section>
+<fieldset class="box" id="routes" hidden><legend>בחירת מסלול</legend><div id="picks" style="display:grid;gap:8px"></div><p class="note" id="picknote"></p></fieldset>
 <div id="map" hidden></div>
 <section class="box" id="slopes" hidden>
 <h2>מקטעי הדרך לפי שיפוע</h2>
@@ -61,10 +67,10 @@ h2,h3{margin:0;font-size:1.05rem}h3{font-size:.95rem;margin-top:12px}.note{margi
 </main>
 <script>
 const $=id=>document.getElementById(id);
-const SAVE=['key','bat','con','res','from','to','pace'];
+const SAVE=['key','bat','con','res','from','to','via','pace'];
 SAVE.forEach(i=>{try{const v=localStorage.getItem('ev.'+i);if(v!==null)$(i).value=v}catch{}$(i).addEventListener('input',()=>{try{localStorage.setItem('ev.'+i,$(i).value)}catch{}})});
 if(!$('key').value)$('set').open=true;
-let here=null,script=null,usedKey=null,authError='',map,lines=[],data=null;
+let here=null,script=null,usedKey=null,authError='',map,lines=[],routes=[],data=null; // data is the chosen one of routes
 $('from').addEventListener('input',()=>here=null);
 $('here').addEventListener('click',()=>{
   if(!navigator.geolocation){$('status').textContent='הדפדפן לא תומך במיקום.';return}
@@ -188,16 +194,22 @@ function speeds(cells,path,km,n,steps){
   }
   return out;
 }
-async function route(L,origin,destination){
-  const ready=loadLimits();
-  const {routes}=await L.Route.computeRoutes({origin,destination,travelMode:'DRIVING',fields:['path','distanceMeters','legs']});
-  if(!routes||!routes.length)throw'לא נמצא מסלול. נסה כתובת מלאה יותר.';
-  const r=routes[0],path=r.path.map(p=>({lat:typeof p.lat=='function'?p.lat():p.lat,lng:typeof p.lng=='function'?p.lng():p.lng}));
+// Every route Google offers, its default first. With a point to pass through, Google returns only one.
+async function findRoutes(L,origin,destination,via){
+  const cells=loadLimits(),ask={origin,destination,travelMode:'DRIVING',fields:['path','distanceMeters','durationMillis','description','routeLabels','legs']};
+  if(via)ask.intermediates=[{location:via,via:true}];else ask.computeAlternativeRoutes=true;
+  const {routes:found}=await L.Route.computeRoutes(ask);
+  if(!found||!found.length)throw'לא נמצא מסלול. נסה כתובת מלאה יותר.';
+  const main=r=>(r.routeLabels||[]).includes('DEFAULT_ROUTE');
+  return Promise.all([...found].sort((a,b)=>main(b)-main(a)).map(r=>measure(L,r,cells)));
+}
+async function measure(L,r,ready){
+  const path=r.path.map(p=>({lat:typeof p.lat=='function'?p.lat():p.lat,lng:typeof p.lng=='function'?p.lng():p.lng}));
   const km=r.distanceMeters/1000;
   // expected speed without traffic, per step
-  const steps=[];let d=0;
+  const steps=[];let d=0,time=0;
   for(const leg of r.legs||[])for(const s of leg.steps||[]){
-    const m=s.distanceMeters||0,sec=(s.staticDurationMillis||0)/1000;d+=m/1000;
+    const m=s.distanceMeters||0,sec=(s.staticDurationMillis||0)/1000;d+=m/1000;time+=sec;
     if(m)steps.push([d,sec?m/sec*3.6:0]);
   }
   let elev=null,elevError='';
@@ -209,24 +221,30 @@ async function route(L,origin,destination){
   const n=elev?elev.length:Math.max(2,Math.ceil(km/0.3)+1);
   const pts=Array.from({length:n},(_,i)=>[km*i/(n-1),elev?elev[i]:0]);
   const cells=await ready;
-  return{path,km,flat:!elev,elevError,noLimits:!cells,hasSteps:steps.length>0,pts,segs:elev&&km>0?split(pts):[],speeds:speeds(cells,path,km,n,steps)};
+  return{path,km,name:r.description||'',minutes:(r.durationMillis/1000||time)/60,flat:!elev,elevError,noLimits:!cells,hasSteps:steps.length>0,pts,segs:elev&&km>0?split(pts):[],speeds:speeds(cells,path,km,n,steps)};
 }
-function show(){
-  if(!data)return;
-  const bat=+$('bat').value,con=+$('con').value,res=+$('res').value;
-  if(!(bat>0&&con>0)){$('status').textContent='בדוק את נתוני הסוללה והצריכה בהגדרות.';return}
+// Battery use along one route, there and back if chosen
+function simulate(d,bat,con){
   const T=$('temp').value===''?20:+$('temp').value,wx=(1+Math.max(0,18-T)*0.01+Math.max(0,T-24)*0.008)*+$('rain').value,w=+$('wind').value;
-  const pace=+$('pace').value,rate=data.speeds.map(row=>row.reduce((t,x)=>t+factor(speedAt(x,pace)),0)/row.length);
+  const pace=+$('pace').value,rate=d.speeds.map(row=>row.reduce((t,x)=>t+factor(speedAt(x,pace)),0)/row.length);
   let used=0,peak=0;
   // per direction and interval: battery use, the same without height differences, and recovered energy that wasn't counted
   const log=[[],[]];
-  const walk=(back)=>{const p=data.pts;for(let k=1;k<p.length;k++){
+  const walk=(back)=>{const p=d.pts;for(let k=1;k<p.length;k++){
     const a=back?p[p.length-k]:p[k-1],b=back?p[p.length-k-1]:p[k],len=Math.abs(b[0]-a[0]);
     const h=2000*9.81*(b[1]-a[1])/3.6e6;
     const level=len*con/100*rate[back?p.length-k-1:k-1]*wx*(back?2-w:w),next=used+level+(h>0?h/0.9:h*0.65),was=used;
     used=Math.max(0,next);peak=Math.max(peak,used);
     log[+back][back?p.length-k-1:k-1]={use:used-was,level,lost:used-next,after:used}}};
   walk(false);if($('rt').checked)walk(true);
+  return{used,peak,log};
+}
+function show(){
+  if(!data)return;
+  const bat=+$('bat').value,con=+$('con').value,res=+$('res').value;
+  if(!(bat>0&&con>0)){$('status').textContent='בדוק את נתוני הסוללה והצריכה בהגדרות.';return}
+  const sims=routes.map(d=>simulate(d,bat,con)),{used,peak,log}=sims[routes.indexOf(data)];
+  compare(sims,bat,res);
   const tp=peak/bat*100,need=tp+res,m=$('msg');
   $('out').hidden=false;$('big').textContent=Math.min(100,Math.ceil(need))+'%';
   const have=$('have').value===''?null:Math.min(100,Math.max(0,+$('have').value));
@@ -242,6 +260,28 @@ function show(){
     known?'המהירות המותרת ידועה ב-'+known+'% מהדרך.'+(known<100?' בשאר הדרך, ובעיר, החישוב לפי המהירות הצפויה של גוגל.':''):'אין נתוני מהירות מותרת בדרך הזאת. החישוב לפי המהירות הצפויה של גוגל.';
   slopes(log,bat,have===null?Math.min(100,Math.ceil(need)):have,res);
 }
+const duration=min=>{const m=Math.round(min);return m<60?m+' דק\'':ltr(Math.floor(m/60)+':'+String(m%60).padStart(2,'0'))+' שעות'};
+// The routes side by side, for the same direction choice, weather and speed as the result
+function compare(sims,bat,res){
+  const rt=$('rt').checked,x=rt?2:1,many=routes.length>1,via=data.via,both=rt?' הנתונים הם להלוך ושוב באותה דרך.':'';
+  const best=(vals,i)=>vals[i]==Math.min(...vals)&&vals.some(v=>v!=vals[i]);
+  const kwh=sims.map(s=>+s.used.toFixed(1)),min=routes.map(d=>Math.round(d.minutes*x)),even=routes.every(d=>d.flat==data.flat);
+  $('routes').hidden=false;
+  const focus=$('picks').contains(document.activeElement);
+  $('picks').replaceChildren(...routes.map((d,i)=>{
+    const row=el('label',null,'pick'),input=el('input'),mid=el('div'),use=el('div',ltr(Math.round(sims[i].used/bat*100)+'%'),'n');
+    input.type='radio';input.name='route';input.checked=d==data;input.onchange=()=>choose(d);
+    use.append(el('small','סוללה'));
+    mid.append(el('b',d.name||'מסלול '+(i+1)),el('div',duration(min[i])+', '+Math.round(d.km*x)+' ק"מ, '+ltr(kwh[i].toFixed(1)+'\u00a0kWh')));
+    const tags=[best(min,i)&&'הכי מהיר',even&&best(kwh,i)&&'הכי חסכוני בסוללה'].filter(Boolean).join(', ');
+    if(tags)mid.append(el('div',tags,'tag'));
+    if(sims[i].peak/bat*100+res>100)mid.append(el('div','דורש עצירת טעינה.','bad'));
+    if(d.flat&&!even)mid.append(el('div','לא התקבלו גבהים, החישוב ללא שיפועים.'));
+    row.append(input,mid,use);return row}));
+  if(focus)$('picks').querySelector(':checked').focus();
+  $('picknote').textContent=(via?'המסלול עובר דרך '+via+'. עם נקודת מעבר גוגל נותנת מסלול אחד בלבד.':many?'אפשר לבחור גם בנגיעה בקו האפור במפה.':'גוגל הציעה רק מסלול אחד לנסיעה הזאת.')+' הזמן הוא בלי עומסי תנועה, והאחוז הוא הצריכה בלי הרזרבה.'+both;
+}
+function choose(d){data=d;$('status').textContent=authError||d.elevError;show();if(map)draw()}
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
 // The speeds the estimate used on a stretch, leaving out the slowest and fastest tenth
 function speedRange(a,b){
@@ -321,14 +361,16 @@ addEventListener('resize',()=>{if(innerWidth!=width){width=innerWidth;if(data&&d
 // The route line on the map, one piece per segment over a white outline.
 function draw(){
   lines.forEach(l=>l.setMap(null));
-  const {path,segs,pts}=data,add=(path,strokeColor,strokeWeight,zIndex)=>new google.maps.Polyline({path,map,strokeColor,strokeWeight,zIndex});
-  if(!segs.length){lines=[add(path,'#0b6b45',5,1)];return}
+  const {path,segs,pts}=data,add=(path,strokeColor,strokeWeight,zIndex,strokeOpacity=1)=>new google.maps.Polyline({path,map,strokeColor,strokeWeight,zIndex,strokeOpacity});
+  // the other routes in gray, each with a wide, nearly invisible line that a finger can hit
+  const others=routes.filter(d=>d!=data).flatMap(d=>[add(d.path,'#98a39e',5,0),add(d.path,'#98a39e',24,0,0.01)].map(l=>{l.addListener('click',()=>choose(d));return l}));
+  if(!segs.length){lines=[...others,add(path,'#0b6b45',5,1)];return}
   const rad=Math.PI/180,cum=[0];
   for(let i=1;i<path.length;i++){const a=path[i-1],b=path[i];cum.push(cum[i-1]+Math.hypot(b.lat-a.lat,(b.lng-a.lng)*Math.cos(a.lat*rad)))}
   const at=km=>{const d=km/data.km*cum.at(-1);let i=cum.findIndex(c=>c>=d);if(i<0)i=path.length-1;return i};
-  lines=[add(path,'#ffffff',9,1),...segs.map(s=>add(path.slice(at(pts[s.a][0]),at(pts[s.b][0])+1),SLOPES[s.cls][2],5,2))];
+  lines=[...others,add(path,'#ffffff',9,1),...segs.map(s=>add(path.slice(at(pts[s.a][0]),at(pts[s.b][0])+1),SLOPES[s.cls][2],5,2))];
 }
-const KEEP=['pace','from','to','have','temp','rain','wind','bat','con','res'];
+const KEEP=['pace','from','to','via','have','temp','rain','wind','bat','con','res'];
 function resumeAfterReload(){
   try{
     localStorage.setItem('ev.key',$('key').value);
@@ -337,23 +379,23 @@ function resumeAfterReload(){
   location.reload();return true;
 }
 $('go').addEventListener('click',async()=>{
-  const key=$('key').value.trim(),from=$('from').value.trim(),to=$('to').value.trim(),st=$('status');
+  const key=$('key').value.trim(),from=$('from').value.trim(),to=$('to').value.trim(),via=$('via').value.trim(),st=$('status');
   if(!key){$('set').open=true;st.textContent='הכנס מפתח Google Maps בהגדרות.';return}
   if(!from||!to){st.textContent='מלא מוצא ויעד.';return}
   if(from=='המיקום שלי'&&!here){st.textContent='לחץ שוב על "המיקום שלי כמוצא".';return}
   // Google keeps the first key it was loaded with until the page reloads
   if(script&&(key!==usedKey||authError)&&resumeAfterReload())return;
-  $('go').disabled=true;st.textContent='מחשב…';data=null;$('out').hidden=true;$('slopes').hidden=true;
+  $('go').disabled=true;st.textContent='מחשב…';data=null;$('out').hidden=true;$('routes').hidden=true;$('slopes').hidden=true;
   let api='Maps JavaScript API';
   try{
     const L=await load(key);
     api='Routes API';
-    data=await route(L,here||from,to);st.textContent=authError||data.elevError;show();
+    routes=await findRoutes(L,here||from,to,via);routes.forEach(d=>d.via=via);data=routes[0];st.textContent=authError||data.elevError;show();
     api='Maps JavaScript API';
     $('map').hidden=false;
     if(!map)map=new L.Map($('map'),{center:data.path[0],zoom:9,disableDefaultUI:true,zoomControl:true});
     draw();
-    const b=new google.maps.LatLngBounds();data.path.forEach(p=>b.extend(p));map.fitBounds(b);
+    const b=new google.maps.LatLngBounds();routes.forEach(d=>d.path.forEach(p=>b.extend(p)));map.fitBounds(b);
   }catch(e){console.warn(e);st.textContent=typeof e=='string'?e:explain(e,api)}
   $('go').disabled=false;
 });
