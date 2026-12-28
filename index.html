@@ -225,8 +225,12 @@ async function loadForecast(depart){
       hourly:'temperature_2m,precipitation,wind_speed_10m,wind_direction_10m',timeformat:'unixtime',start_hour:iso(first),end_hour:iso(last)}),{signal:stop.signal,referrerPolicy:'no-referrer'});
     const j=await r.json();
     if(!r.ok)throw new Error(r.status+' '+(j.reason||''));
-    const spots=j.map(p=>({height:p.elevation,time:p.hourly.time,temp:p.hourly.temperature_2m,rain:p.hourly.precipitation,wind:p.hourly.wind_speed_10m,from:p.hourly.wind_direction_10m}));
-    if(spots.length!=SPOTS.length||spots.some(p=>!Number.isFinite(p.height)||p.time[0]*1000!=first||[p.temp,p.rain,p.wind,p.from].some(v=>v.length!=p.time.length||!v.every(Number.isFinite))))throw new Error('incomplete forecast');
+    const full=j.map(p=>({height:p.elevation,time:p.hourly.time,temp:p.hourly.temperature_2m,rain:p.hourly.precipitation,wind:p.hourly.wind_speed_10m,from:p.hourly.wind_direction_10m}));
+    // The last hours of the longest forecast can be empty, so keep the hours that every point has
+    const LISTS=['time','temp','rain','wind','from'],hours=Math.min(...full.flatMap(p=>LISTS.map(k=>{const i=p[k].findIndex(v=>!Number.isFinite(v));return i<0?p[k].length:i})));
+    if(full.length!=SPOTS.length||full.some(p=>!Number.isFinite(p.height)||p.time[0]*1000!=first))throw new Error('incomplete forecast');
+    if(hours<=12){wxError='התחזית מגיעה רק עד כשבועיים קדימה.';return}
+    const spots=full.map(p=>({height:p.height,...Object.fromEntries(LISTS.map(k=>[k,p[k].slice(0,hours)]))}));
     forecast=asked={first,at:now,spots};
   }catch(e){console.warn(e);wxError=/^429/.test(e.message)?'נגמרה המכסה החינמית של שירות התחזית להיום או לשעה הזאת.':'לא הצלחתי לקבל תחזית משירות מזג האוויר.'}
   finally{clearTimeout(timer)}
