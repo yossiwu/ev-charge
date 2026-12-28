@@ -154,6 +154,7 @@ function split(pts){
 // The terms are rolling, air drag, always-on electronics, and stop-and-go at low average speeds.
 // Wind changes only the air drag: head is the wind speed against the car (negative from behind), side is across it.
 const factor=(v,head=0,side=0)=>{v=Math.min(160,Math.max(8,v));return(3.65+0.00133*Math.max(0,v+head)*Math.hypot(v+head,side)+50/v+8*Math.exp(-((v/60)**2)))/16.4};
+const idle=v=>50/Math.min(160,Math.max(8,v))/16.4; // the always-on part of factor(), which a descent can't save
 const FAST=80; // from this limit up it's a fast road, and the driver's own pace applies
 const speedAt=(x,pace)=>x.limit?x.limit+(x.limit>=FAST?pace:0):x.expected||65;
 // Speed limits from OpenStreetMap, kept in a file on this site so the route isn't sent anywhere. See tools/build-speeds.py.
@@ -305,6 +306,9 @@ function simulate(d,bat,con,mild){
     return mean(row.map(x=>factor(speedAt(x,pace),...windOn(c,x,back))))*(1+climateAt(c.T))*rainFactor(c.rain)}):
     plain&&plain.map(r=>r*(1+climateAt(T))*rain*(back?2-w:w)));
   const climate=sky.map(s=>s?mean(s.map(c=>climateAt(c.T))):climateAt(T));
+  // the part of each interval's consumption that doesn't move the car: electronics, and heating or cooling
+  const rest=rate.map((r,back)=>r&&r.map((x,k)=>{const c=sky[back]?climateAt(sky[back][k].T):climateAt(T);
+    return x-x/(1+c)+mean(d.speeds[k].map(q=>idle(speedAt(q,pace))))}));
   // Time lost in traffic costs what runs while standing: 0.5 kW of electronics as in factor(), and heating or cooling,
   // where 10 kW turns the share per km above into power at the mixed average speed of about 55 km/h.
   // Slower driving also saves some air drag. That isn't counted, so the estimate stays on the safe side.
@@ -315,9 +319,11 @@ function simulate(d,bat,con,mild){
   const walk=(back)=>{const p=d.pts;for(let k=1;k<p.length;k++){
     const a=back?p[p.length-k]:p[k-1],b=back?p[p.length-k-1]:p[k],len=Math.abs(b[0]-a[0]);
     const h=2000*9.81*(b[1]-a[1])/3.6e6;
-    const level=len*con/100*rate[+back][back?p.length-k-1:k-1]+len*perKm[+back],next=used+level+(h>0?h/0.9:h*0.65),was=used;
+    const i=back?p.length-k-1:k-1,level=len*con/100*rate[+back][i]+len*perKm[+back],still=len*con/100*rest[+back][i]+len*perKm[+back];
+    // A descent first replaces the motor's work in full. Only what is left after that is braked, and 65% of it comes back.
+    const wheels=(level-still)*0.9+h,next=used+still+(wheels>0?wheels/0.9:wheels*0.65),was=used;
     used=Math.max(0,next);peak=Math.max(peak,used);
-    log[+back][back?p.length-k-1:k-1]={use:used-was,level,lost:used-next,after:used}}};
+    log[+back][i]={use:used-was,level,lost:used-next,after:used}}};
   walk(false);if(rt)walk(true);
   return{used,peak,log,sky,jam:jams[0]+(rt?jams[1]:0)};
 }
