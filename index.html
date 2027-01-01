@@ -26,6 +26,11 @@ h2,h3{margin:0;font-size:1.05rem}h3{font-size:.95rem;margin-top:12px}.note{margi
 .pick{display:grid;grid-template-columns:22px 1fr auto;align-items:center;gap:0 10px;padding:10px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
 .pick:has(:checked){border-color:var(--road);box-shadow:inset 0 0 0 1px var(--road)}.pick input{min-height:22px;margin:0;accent-color:var(--road)}
 .pick b{overflow-wrap:anywhere}.pick .n{font-size:1.3rem;font-weight:700;text-align:end;line-height:1.2}.pick .n small{display:block;font-size:.8rem;font-weight:400}.pick .tag{color:var(--road);font-weight:600}
+.field{position:relative;display:grid;gap:4px}
+.sug{position:absolute;z-index:5;top:100%;inset-inline:0;margin-top:4px;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px #0003;overflow:hidden}
+.sug ul{list-style:none;margin:0;padding:0}.sug li{padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer;overflow-wrap:anywhere}.sug li[aria-selected=true],.sug li:hover{background:var(--bg)}
+.sug small{display:block;font-size:.85rem;opacity:.85}.sug p{margin:0;padding:4px 12px;font-size:.8rem;opacity:.8}
+#where dl{margin:0;display:grid;gap:10px}#where dt{font-size:.85rem;opacity:.85}#where dd{margin:0;overflow-wrap:anywhere}#where dd b{display:block;font-weight:600}#where dd small{display:block;font-size:.85rem}
 .segs{list-style:none;margin:0;padding:0}.segs li{display:grid;grid-template-columns:1fr auto;gap:0 12px;padding-block:10px;border-top:1px solid var(--line);position:relative}
 .segs li::before{content:"";position:absolute;inset-inline-start:0;top:12px;bottom:12px;width:5px;border-radius:3px;background:var(--c)}
 .segs li{padding-inline:14px 0}.segs b{font-weight:600}.segs .n{text-align:end;white-space:nowrap}.segs small{font-size:.85rem;opacity:.85}.segs .w{grid-column:1/-1;font-size:.9rem}
@@ -34,10 +39,10 @@ h2,h3{margin:0;font-size:1.05rem}h3{font-size:.95rem;margin-top:12px}.note{margi
 <body>
 <main>
 <h1>כמה להטעין לדרך</h1>
-<label>מוצא<input id="from" placeholder="כתובת או עיר"></label>
+<div class="field"><label>מוצא<input id="from" placeholder="כתובת או עיר" autocomplete="off"></label></div>
 <button type="button" id="here">המיקום שלי כמוצא</button>
-<label>יעד<input id="to" placeholder="כתובת או עיר"></label>
-<label>לעבור דרך (לא חובה)<input id="via" placeholder="עיר, צומת או כתובת"></label>
+<div class="field"><label>יעד<input id="to" placeholder="כתובת או עיר" autocomplete="off"></label></div>
+<div class="field"><label>לעבור דרך (לא חובה)<input id="via" placeholder="עיר, צומת או כתובת" autocomplete="off"></label></div>
 <label>מתי יוצאים<select id="when"><option value="now">עכשיו</option><option value="later">בזמן אחר</option></select></label>
 <label id="departbox" hidden>יום ושעת יציאה<input id="depart" type="datetime-local"></label>
 <label>כמה סוללה יש עכשיו (%)<input id="have" type="number" min="0" max="100" inputmode="numeric"></label>
@@ -45,6 +50,7 @@ h2,h3{margin:0;font-size:1.05rem}h3{font-size:.95rem;margin-top:12px}.note{margi
 <label>המהירות שלי בכביש מהיר<select id="pace"><option value="-10">10 קמ"ש מתחת למותר</option><option value="0" selected>לפי המותר</option><option value="10">10 קמ"ש מעל המותר</option><option value="20">20 קמ"ש מעל המותר</option></select></label>
 <button type="button" class="go" id="go">חישוב</button>
 <p id="status" role="status" style="margin:0;overflow-wrap:anywhere;white-space:pre-line"></p>
+<section class="box" id="where" hidden aria-live="polite"><h2>המקומות שגוגל בחרה</h2><dl id="wherelist"></dl><button type="button" id="zoom" hidden></button><p class="note"><span translate="no" dir="ltr">Google Maps</span></p></section>
 <section class="box" id="out" hidden aria-live="polite"><dl id="sum">
 <div><dt><span id="uselabel"></span><small>מהסוללה</small></dt><dd id="use"></dd></div>
 <div><dt>מומלץ לצאת עם<small id="bignote"></small></dt><dd id="big"></dd></div>
@@ -121,8 +127,97 @@ async function load(key){
     document.head.append(s);
   });
   await inTime(script);
-  const [r,e,m]=await inTime(Promise.all(['routes','elevation','maps'].map(n=>google.maps.importLibrary(n))));
-  return{Route:r.Route,Elev:e.ElevationService,Map:m.Map};
+  const [r,e,m,p,k]=await inTime(Promise.all(['routes','elevation','maps','places','marker'].map(n=>google.maps.importLibrary(n))));
+  return{Route:r.Route,Elev:e.ElevationService,Map:m.Map,Place:p.Place,Suggest:p.AutocompleteSuggestion,Token:p.AutocompleteSessionToken,Marker:k.Marker};
+}
+// Places chosen from Google's suggestions: {text, id}. A choice counts only while the field still holds its text.
+const FIELDS={from:'מוצא',to:'יעד',via:'דרך'},PLACES='\u2066Places API (New)\u2069',picks={};
+for(const i in FIELDS)try{picks[i]=JSON.parse(localStorage.getItem('ev.pick.'+i))}catch{}
+const picked=i=>picks[i]&&picks[i].id&&picks[i].text==$(i).value.trim()?picks[i]:null;
+function setPick(i,pick){picks[i]=pick;try{pick?localStorage.setItem('ev.pick.'+i,JSON.stringify({text:pick.text,id:pick.id})):localStorage.removeItem('ev.pick.'+i)}catch{}}
+// Full address and position. Only these two fields, because others, such as the name, move to a price with a smaller free quota.
+const details=new Map();
+function lookup(place){
+  if(!details.has(place.id)){
+    const p=inTime(place.fetchFields({fields:['formattedAddress','location']})).then(()=>({address:place.formattedAddress||'',at:place.location}));
+    details.set(place.id,p);p.catch(()=>details.delete(place.id));
+  }
+  return details.get(place.id);
+}
+// Suggestions while typing. One token covers the typing and the choice that ends it, so Google counts them as one session.
+// The box is Israel and its surroundings. Any other address can still be typed in full.
+const AREA={south:29.4,north:33.4,west:34.2,east:35.9};
+function suggest(i){
+  const input=$(i),box=el('div',null,'sug'),ul=el('ul'),by=el('p','Google Maps'),note=el('p',null,'note');
+  let timer,turn=0,token=null,items=[],at=-1;
+  box.hidden=note.hidden=true;by.dir='ltr';by.translate=false;ul.id='sug-'+i;
+  ul.setAttribute('role','listbox');ul.setAttribute('aria-label','הצעות: '+FIELDS[i]);box.append(ul,by);input.closest('.field').append(box,note);
+  for(const [k,v] of Object.entries({role:'combobox','aria-autocomplete':'list','aria-controls':ul.id,'aria-expanded':'false'}))input.setAttribute(k,v);
+  const mark=n=>{at=n;[...ul.children].forEach((li,k)=>li.setAttribute('aria-selected',k==n));n<0?input.removeAttribute('aria-activedescendant'):input.setAttribute('aria-activedescendant',ul.children[n].id)};
+  const close=()=>{clearTimeout(timer);turn++;items=[];mark(-1);ul.replaceChildren();box.hidden=true;input.setAttribute('aria-expanded','false')};
+  const choose=p=>{
+    const text=p.text.text.trim(),place=p.toPlace();
+    input.value=text;try{localStorage.setItem('ev.'+i,text)}catch{}
+    setPick(i,{text,id:p.placeId});token=null;close();
+    lookup(place).catch(e=>console.warn(e)); // ends the session. An error is shown after the calculation
+  };
+  const ask=async()=>{
+    const key=$('key').value.trim(),text=input.value.trim(),mine=++turn;
+    if(!key||text.length<3||script&&key!==usedKey){close();return}
+    try{
+      const L=await load(key);if(mine!=turn)return;
+      token=token||new L.Token();
+      const {suggestions}=await inTime(L.Suggest.fetchAutocompleteSuggestions({input:text,sessionToken:token,language:'he',region:'il',locationRestriction:AREA}));
+      if(mine!=turn)return;
+      note.hidden=true;items=suggestions.map(s=>s.placePrediction).filter(Boolean);
+      ul.replaceChildren(...items.map((p,k)=>{
+        const li=el('li',(p.mainText||p.text).text);li.id=ul.id+'-'+k;li.setAttribute('role','option');
+        if(p.mainText&&p.secondaryText)li.append(el('small',p.secondaryText.text));
+        li.onclick=()=>choose(p);return li}));
+      mark(-1);box.hidden=!items.length;input.setAttribute('aria-expanded',String(!!items.length));
+    }catch(e){if(mine!=turn)return;console.warn(e);close();note.textContent='אין הצעות כרגע, אפשר להמשיך עם כתובת מלאה. '+explain(e,PLACES);note.hidden=false}
+  };
+  input.addEventListener('input',()=>{clearTimeout(timer);turn++;if(input.value.trim().length<3)close();else timer=setTimeout(ask,300)});
+  input.addEventListener('blur',close);
+  box.addEventListener('mousedown',e=>e.preventDefault()); // keeps the field focused until the click
+  input.addEventListener('keydown',e=>{
+    if(!items.length||e.isComposing)return;
+    if(e.key=='ArrowDown'||e.key=='ArrowUp'){e.preventDefault();mark(e.key=='ArrowDown'?(at+1)%items.length:(at<1?items.length:at)-1)}
+    else if(e.key=='Enter'&&at>=0){e.preventDefault();choose(items[at])}
+    else if(e.key=='Escape')close();
+  });
+}
+// After a calculation: the address Google used for each field, and a pin at the destination
+let pin=null,places=0,near=false;
+function hidePlaces(){places++;$('where').hidden=true;if(pin)pin.setMap(null);pin=null}
+function zoomText(){$('zoom').textContent=near?'הצג את כל הדרך במפה':'הצג את היעד במפה מקרוב'}
+function fitRoutes(){near=false;zoomText();const b=new google.maps.LatLngBounds();routes.forEach(d=>d.path.forEach(p=>b.extend(p)));map.fitBounds(b)}
+$('zoom').addEventListener('click',()=>{
+  if(!map||!pin)return;
+  if(near)fitRoutes();else{near=true;zoomText();map.setCenter(pin.getPosition());map.setZoom(16)}
+  $('map').scrollIntoView({behavior:'smooth',block:'center'});
+});
+async function showPlaces(L,asked){
+  const mine=++places,rows=await Promise.all(asked.map(async q=>{
+    if(!q.id)return q;
+    try{return{...q,...await lookup(new L.Place({id:q.id}))}}catch(e){console.warn(e);return{...q,error:e}}
+  }));
+  if(mine!=places)return;
+  const failed=rows.find(q=>q.error);
+  $('wherelist').replaceChildren(...rows.map(q=>{
+    const row=el('div'),dd=el('dd');row.append(el('dt',FIELDS[q.field]),dd);
+    const main=q.chosen||!q.address?q.text:q.address;dd.append(el('b',main));
+    if(q.chosen&&q.address&&q.address!=main)dd.append(el('small',q.address));
+    if(!q.chosen&&q.address&&q.address!=q.text)dd.append(el('small','כתבת: '+q.text));
+    if(!q.chosen&&!q.here&&!q.address)dd.append(el('small','לא התקבלה הכתובת המלאה. בדוק במפה.'));
+    if(q.partial)dd.append(el('small','גוגל מצאה רק התאמה חלקית למה שכתבת. בדוק שזה המקום הנכון, או בחר מקום מההצעות.','bad'));
+    return row}));
+  if(failed)$('wherelist').append(el('div',explain(failed.error,PLACES),'note'));
+  $('where').hidden=false;
+  const to=rows.find(q=>q.field=='to');
+  if(pin)pin.setMap(null);
+  pin=map?new L.Marker({map,position:to.at||routes[0].path.at(-1),title:'יעד: '+(to.address||to.text),zIndex:10}):null;
+  $('zoom').hidden=!pin;zoomText();
 }
 // Slope classes, from steep climb to steep descent. Map colors are fixed because the map itself is always light.
 const SLOPES={2:['עלייה תלולה','▲▲','#b3261e'],1:['עלייה','▲','#e0736b'],0:['מישור','','#56615c'],'-1':['ירידה','▼','#5596dc'],'-2':['ירידה תלולה','▼▼','#1c5cab']};
@@ -265,10 +360,10 @@ async function findRoutes(L,origin,destination,via,depart){
   const cells=loadLimits(),ask={origin,destination,travelMode:'DRIVING',routingPreference:'TRAFFIC_AWARE_OPTIMAL',fields:['path','distanceMeters','durationMillis','staticDurationMillis','description','routeLabels','legs']};
   if(depart)ask.departureTime=depart; // left out, it means now
   if(via)ask.intermediates=[{location:via,via:true}];else ask.computeAlternativeRoutes=true;
-  const {routes:found}=await L.Route.computeRoutes(ask);
+  const {routes:found,geocodingResults:geo}=await L.Route.computeRoutes(ask);
   if(!found||!found.length)throw'לא נמצא מסלול. נסה כתובת מלאה יותר.';
   const main=r=>(r.routeLabels||[]).includes('DEFAULT_ROUTE');
-  return Promise.all([...found].sort((a,b)=>main(b)-main(a)).slice(0,2).map(r=>measure(L,r,cells)));
+  return{geo,list:await Promise.all([...found].sort((a,b)=>main(b)-main(a)).slice(0,2).map(r=>measure(L,r,cells)))};
 }
 async function measure(L,r,ready){
   const path=r.path.map(p=>({lat:typeof p.lat=='function'?p.lat():p.lat,lng:typeof p.lng=='function'?p.lng():p.lng}));
@@ -539,23 +634,34 @@ $('go').addEventListener('click',async()=>{
   const leaves=depart?'ב'+depart.toLocaleDateString('he-IL',{weekday:'long',day:'numeric',month:'numeric'})+' בשעה '+clock(depart):'עכשיו ('+clock(new Date())+')';
   // Google keeps the first key it was loaded with until the page reloads
   if(script&&(key!==usedKey||authError)&&resumeAfterReload())return;
-  $('go').disabled=true;st.textContent='מחשב…';data=null;$('out').hidden=true;$('routes').hidden=true;$('slopes').hidden=true;
+  $('go').disabled=true;st.textContent='מחשב…';data=null;hidePlaces();$('out').hidden=true;$('routes').hidden=true;$('slopes').hidden=true;
   let api='Maps JavaScript API';
   try{
     const departs=depart?+depart:Date.now(),sky=loadForecast(departs);
     const L=await load(key);
     api='Routes API';
-    const found=await findRoutes(L,here||from,to,via,depart);await sky;
-    routes=found;routes.forEach(d=>{d.via=via;d.leaves=leaves;d.departs=departs});data=routes[0];st.textContent=authError||data.elevError;show();
+    const spot=(i,text)=>{const p=picked(i);return p?new L.Place({id:p.id}):text};
+    const chosen={from:!here&&picked('from'),to:picked('to'),via:picked('via')};
+    const {list,geo}=await findRoutes(L,here||spot('from',from),spot('to',to),via&&spot('via',via),depart);await sky;
+    // for text that wasn't picked from the suggestions, Google reports which place it took it to be
+    const found={from:geo?.origin,to:geo?.destination,via:geo?.intermediates?.[0]};
+    const asked=Object.entries({to,from,via}).filter(([,text])=>text).map(([field,text])=>{
+      if(field=='from'&&here)return{field,text,here:true};
+      return chosen[field]?{field,text,id:chosen[field].id,chosen:true}:{field,text,id:found[field]?.placeId,partial:!!found[field]?.partialMatch}});
+    routes=list;routes.forEach(d=>{d.via=via;d.leaves=leaves;d.departs=departs});data=routes[0];st.textContent=authError||data.elevError;show();
     api='Maps JavaScript API';
     $('map').hidden=false;
     if(!map)map=new L.Map($('map'),{center:data.path[0],zoom:9,disableDefaultUI:true,zoomControl:true});
     draw();
-    const b=new google.maps.LatLngBounds();routes.forEach(d=>d.path.forEach(p=>b.extend(p)));map.fitBounds(b);
-  }catch(e){console.warn(e);st.textContent=typeof e=='string'?e:explain(e,api)}
+    fitRoutes();showPlaces(L,asked).catch(e=>console.warn(e));
+  }catch(e){console.warn(e);
+    // a saved place can stop existing. Without it, the next try goes by the text
+    if(api=='Routes API'&&/NOT_FOUND|INVALID_ARGUMENT|place.?id/i.test(e&&e.message))for(const i in FIELDS)setPick(i,null);
+    st.textContent=typeof e=='string'?e:explain(e,api)}
   $('go').disabled=false;
 });
 ['have','rt','pace','temp','rain','wind','bat','con','res'].forEach(i=>$(i).addEventListener('input',show));
+for(const i in FIELDS)suggest(i);
 showDepart();showWeatherChoice(); // a browser may restore the choice on reload
 try{
   const s=JSON.parse(sessionStorage.getItem('ev.resume'));sessionStorage.removeItem('ev.resume');
