@@ -41,6 +41,7 @@ h2,h3{margin:0;font-size:1.05rem}h3{font-size:.95rem;margin-top:12px}.note{margi
 <h1>כמה להטעין לדרך</h1>
 <div class="field"><label>מוצא<input id="from" placeholder="כתובת או עיר" autocomplete="off"></label></div>
 <button type="button" id="here">המיקום שלי כמוצא</button>
+<p class="note" id="herenote" role="status" hidden></p>
 <div class="field"><label>יעד<input id="to" placeholder="כתובת או עיר" autocomplete="off"></label></div>
 <div class="field"><label>לעבור דרך (לא חובה)<input id="via" placeholder="עיר, צומת או כתובת" autocomplete="off"></label></div>
 <label>מתי יוצאים<select id="when"><option value="now">עכשיו</option><option value="later">בזמן אחר</option></select></label>
@@ -89,11 +90,28 @@ const SAVE=['key','bat','con','res','from','to','via','pace'];
 SAVE.forEach(i=>{try{const v=localStorage.getItem('ev.'+i);if(v!==null)$(i).value=v}catch{}$(i).addEventListener('input',()=>{try{localStorage.setItem('ev.'+i,$(i).value)}catch{}})});
 if(!$('key').value)$('set').open=true;
 let here=null,script=null,usedKey=null,authError='',map,lines=[],routes=[],data=null; // data is the chosen one of routes
-$('from').addEventListener('input',()=>here=null);
+const MINE='המיקום שלי';
+function hereNote(text,bad){$('herenote').textContent=text;$('herenote').hidden=!text;$('herenote').className=bad?'bad':'note'}
+$('from').addEventListener('input',()=>{here=null;hereNote('')});
 $('here').addEventListener('click',()=>{
   if(!navigator.geolocation){$('status').textContent='הדפדפן לא תומך במיקום.';return}
-  navigator.geolocation.getCurrentPosition(p=>{here={lat:p.coords.latitude,lng:p.coords.longitude};$('from').value='המיקום שלי';$('status').textContent=''},()=>$('status').textContent='לא התקבל מיקום. אשר גישה למיקום או הקלד כתובת.',{enableHighAccuracy:true,timeout:15000});
+  hereNote('מאתר את המיקום…');
+  navigator.geolocation.getCurrentPosition(p=>{
+    here={lat:p.coords.latitude,lng:p.coords.longitude};$('from').value=MINE;$('status').textContent='';nameHere(here,Math.round(p.coords.accuracy));
+  },()=>{hereNote('');$('status').textContent='לא התקבל מיקום. אשר גישה למיקום או הקלד כתובת.'},{enableHighAccuracy:true,timeout:15000});
 });
+// Shows the address of the current location in the field. The route itself always starts from the exact coordinates.
+async function nameHere(spot,metres){
+  const far=metres>200,about='דיוק המיקום: כ-'+(metres<1000?metres+" מ'":(metres/1000).toFixed(1)+' ק"מ')+'.'+(far?' המיקום לא מדויק. אם הכתובת לא נכונה, הקלד אותה.':'');
+  const key=$('key').value.trim();hereNote(about,far);
+  if(!key||script&&key!==usedKey)return;
+  try{
+    await load(key);
+    const {Geocoder}=await inTime(google.maps.importLibrary('geocoding')),{results}=await inTime(new Geocoder().geocode({location:spot,language:'he'}));
+    const best=results.find(x=>!x.types.includes('plus_code'));
+    if(here===spot&&best)$('from').value=MINE+': '+best.formatted_address.replace(/, ישראל$/,'');
+  }catch(e){console.warn(e);if(here===spot)hereNote(about+' לא התקבלה כתובת, והחישוב יעבוד בלעדיה. '+explain(e,'Geocoding API'),far)}
+}
 // Google reports the exact key problem only to the console, which a phone or tablet can't show. Keep the code.
 let mapCode='';
 const logError=console.error;
@@ -627,7 +645,7 @@ $('go').addEventListener('click',async()=>{
   const key=$('key').value.trim(),from=$('from').value.trim(),to=$('to').value.trim(),via=$('via').value.trim(),st=$('status');
   if(!key){$('set').open=true;st.textContent='הכנס מפתח Google Maps בהגדרות.';return}
   if(!from||!to){st.textContent='מלא מוצא ויעד.';return}
-  if(from=='המיקום שלי'&&!here){st.textContent='לחץ שוב על "המיקום שלי כמוצא".';return}
+  if(from.startsWith(MINE)&&!here){st.textContent='לחץ שוב על "המיקום שלי כמוצא".';return}
   const depart=$('when').value=='later'?new Date($('depart').value):null;
   if(depart&&isNaN(depart)){st.textContent='בחר יום ושעת יציאה.';return}
   if(depart&&depart<=new Date()){st.textContent='שעת היציאה כבר עברה. בחר זמן אחר, או "עכשיו".';return}
